@@ -101,7 +101,16 @@ jobs:
         working-directory: webapp
         run: |
           set -o pipefail
-          flutter build apk --$MODE 2>&1 | tee -a ../build.log
+          ok=0
+          for attempt in 1 2 3 4; do
+            flutter build apk --$MODE > attempt.log 2>&1 && ok=1
+            cat attempt.log >> ../build.log
+            [ "$ok" = 1 ] && break
+            grep -qiE "429|Too Many Requests|Could not resolve|Could not GET|Could not get resource|Connection timed out|network" attempt.log || break
+            echo "Gagal karena jaringan/rate limit. Coba lagi ke-$attempt..." >> ../build.log
+            sleep $((60 * attempt))
+          done
+          [ "$ok" = 1 ]
 
       - name: Upload APK ke release
         if: success()
