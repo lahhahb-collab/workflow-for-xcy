@@ -1,0 +1,72 @@
+name: build-apk-xcy
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Tag release tempat hasil di-upload
+        required: true
+        type: string
+      asset_api_url:
+        description: URL API asset project.zip
+        required: true
+        type: string
+      mode:
+        description: debug atau release
+        required: true
+        default: debug
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.release_tag }}
+      MODE: ${{ inputs.mode }}
+      ASSET_URL: ${{ inputs.asset_api_url }}
+    steps:
+      - name: Download project
+        run: |
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$ASSET_URL" -o project.zip
+
+      - name: Extract
+        run: unzip -q project.zip -d app
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build APK
+        working-directory: app
+        run: |
+          set -o pipefail
+          touch ../build.log
+          flutter pub get 2>&1 | tee -a ../build.log
+          flutter build apk --$MODE 2>&1 | tee -a ../build.log
+
+      - name: Upload APK ke release
+        if: success()
+        run: |
+          APK=$(find app/build -path "*outputs/flutter-apk*" -name "*.apk" | head -1)
+          cp "$APK" app.apk
+          gh release upload "$TAG" app.apk --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Lapor gagal
+        if: failure()
+        run: |
+          touch build.log
+          cp build.log build-log.txt
+          echo "Build gagal. Lihat build-log.txt" > build-failed.txt
+          gh release upload "$TAG" build-failed.txt build-log.txt --clobber --repo "$GITHUB_REPOSITORY"
