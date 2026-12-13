@@ -101,6 +101,7 @@ jobs:
         working-directory: webapp
         run: |
           set -o pipefail
+          find "$HOME/.pub-cache/hosted" -path "*android/build.gradle" -exec sed -i 's/proguard-android\.txt/proguard-android-optimize.txt/g' {} + 2>/dev/null || true
           ok=0
           for attempt in 1 2 3 4; do
             flutter build apk --$MODE > attempt.log 2>&1 && ok=1
