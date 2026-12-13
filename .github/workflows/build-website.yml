@@ -1,0 +1,119 @@
+name: build-website
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Tag release tempat hasil di-upload
+        required: true
+        type: string
+      asset_api_url:
+        description: URL API asset site.zip
+        required: true
+        type: string
+      mode:
+        description: debug atau release
+        required: true
+        default: release
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.release_tag }}
+      MODE: ${{ inputs.mode }}
+      ASSET_URL: ${{ inputs.asset_api_url }}
+    steps:
+      - name: Download site.zip
+        run: |
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$ASSET_URL" -o site.zip
+
+      - name: Extract
+        run: unzip -q site.zip -d work
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate WebView app
+        run: |
+          set -o pipefail
+          touch build.log
+          flutter create webapp --platforms android --project-name webview_xcy --org com.xcy.web 2>&1 | tee -a build.log
+          cd webapp
+          flutter pub add webview_flutter 2>&1 | tee -a ../build.log
+          python3 - <<'PY' 2>&1 | tee -a ../build.log
+          import json, base64, re
+          meta = json.load(open('../work/site/meta.json'))
+          if meta['type'] == 'url':
+              load = "controller.loadRequest(Uri.parse(%s));" % json.dumps(meta['url'])
+          else:
+              b64 = base64.b64encode(open('../work/site/index.html', 'rb').read()).decode()
+              load = "controller.loadHtmlString(utf8.decode(base64Decode('%s')));" % b64
+          tpl = '''import 'dart:convert';
+          import 'package:flutter/material.dart';
+          import 'package:webview_flutter/webview_flutter.dart';
+
+          void main() => runApp(const MaterialApp(debugShowCheckedModeBanner: false, home: WebPage()));
+
+          class WebPage extends StatefulWidget {
+            const WebPage({super.key});
+            @override
+            State<WebPage> createState() => _WebPageState();
+          }
+
+          class _WebPageState extends State<WebPage> {
+            late final WebViewController controller;
+
+            @override
+            void initState() {
+              super.initState();
+              controller = WebViewController()..setJavaScriptMode(JavaScriptMode.unrestricted);
+              __LOAD__
+            }
+
+            @override
+            Widget build(BuildContext context) => Scaffold(body: SafeArea(child: WebViewWidget(controller: controller)));
+          }
+          '''
+          open('lib/main.dart', 'w').write(tpl.replace('__LOAD__', load))
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          if 'android.permission.INTERNET' not in s:
+              s = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-permission android:name="android.permission.INTERNET"/>', s, count=1)
+              open(p, 'w').write(s)
+          PY
+
+      - name: Build APK
+        working-directory: webapp
+        run: |
+          set -o pipefail
+          flutter build apk --$MODE 2>&1 | tee -a ../build.log
+
+      - name: Upload APK ke release
+        if: success()
+        run: |
+          APK=$(find webapp/build -path "*outputs/flutter-apk*" -name "*.apk" | head -1)
+          cp "$APK" app.apk
+          gh release upload "$TAG" app.apk --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Lapor gagal
+        if: failure()
+        run: |
+          touch build.log
+          cp build.log build-log.txt
+          echo "Build gagal. Lihat build-log.txt" > build-failed.txt
+          gh release upload "$TAG" build-failed.txt build-log.txt --clobber --repo "$GITHUB_REPOSITORY"
