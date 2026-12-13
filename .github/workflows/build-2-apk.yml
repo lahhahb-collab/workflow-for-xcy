@@ -55,7 +55,16 @@ jobs:
           if [ ! -f gradlew ]; then gradle wrapper 2>&1 | tee -a ../build.log; fi
           chmod +x gradlew
           if [ "$MODE" = "release" ]; then TASK=assembleRelease; else TASK=assembleDebug; fi
-          ./gradlew $TASK --no-daemon --parallel --build-cache 2>&1 | tee -a ../build.log
+          ok=0
+          for attempt in 1 2 3 4; do
+            ./gradlew $TASK --no-daemon --parallel --build-cache > attempt.log 2>&1 && ok=1
+            cat attempt.log >> ../build.log
+            [ "$ok" = 1 ] && break
+            grep -qiE "429|Too Many Requests|Could not resolve|Could not GET|Could not get resource|Connection timed out|network" attempt.log || break
+            echo "Gagal karena jaringan/rate limit. Coba lagi ke-$attempt..." >> ../build.log
+            sleep $((60 * attempt))
+          done
+          [ "$ok" = 1 ]
 
       - name: Upload APK ke release
         if: success()
